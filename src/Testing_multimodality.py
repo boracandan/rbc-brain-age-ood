@@ -48,6 +48,9 @@ print(f"  train_datasets={config['train_datasets']}  test_datasets={config['test
 with open(rf"{dir_path}/saved_variables.json") as f:
     split_dict = json.load(f)
 
+with open(rf"{dir_path}/saved_variables_OOD.json") as f:
+    split_dict_OOD = json.load(f)
+
 ATLAS_NAMES = {
     200:  "Schaefer2018p200n17",
     300:  "Schaefer2018p300n17",
@@ -242,7 +245,7 @@ def normalize_ages(age_lookup, *ids):
         test_ages  = (age_lookup.loc[test_ids].values  - mean) / std
 
     elif config["age_norm"] == "minmax_0_1":
-        max_age = 22 # 100 if "NKItrimmed" not in config["train_datasets"].split("_") else 22
+        max_age = 25 # 100 if "NKItrimmed" not in config["train_datasets"].split("_") else 22
 
         train_ages = age_lookup.loc[train_ids].values / max_age
         val_ages   = age_lookup.loc[val_ids].values   / max_age
@@ -284,31 +287,28 @@ def get_meta_data(train_studies, test_studies):
 
     else:
         all_train_ids = []
+        all_val_ids = []
         test_ids = []
         df_list = []
 
+        bids_test_study = "NKI" if test_studies == "NKItrimmed" else test_studies
+
+        # Train Studies
         for study in train_studies.split("_"):
             bids_study = "NKI" if study == "NKItrimmed" else study
-            study_subs = (split_dict.get(f"{study.lower()}_age_trainval_subjects", []) +
-                          split_dict.get(f"{study.lower()}_age_test_subjects", []))
-            all_train_ids.extend([f"{bids_study}_{sid}" for sid in study_subs])
             df_list.append(_load_demo_df(bids_study))
 
-        for study in test_studies.split("_"):
-            bids_study = "NKI" if study == "NKItrimmed" else study
-            study_subs = (split_dict.get(f"{study.lower()}_age_trainval_subjects", []) +
-                          split_dict.get(f"{study.lower()}_age_test_subjects", []))
-            test_ids.extend([f"{bids_study}_{sid}" for sid in study_subs])
-            df_list.append(_load_demo_df(bids_study))
+        all_train_ids.extend(split_dict_OOD[bids_test_study]["train"])
+        all_val_ids.extend(split_dict_OOD[bids_test_study]["val"])
+
+        # Test Study
+        test_ids.extend(split_dict_OOD[bids_test_study]["test"])
+        df_list.append(_load_demo_df(bids_test_study))
 
         df_combined = pd.concat(df_list).drop_duplicates(subset="participant_id")
         age_lookup = df_combined.set_index("participant_id")["age"]
 
-        import random
-        random.seed(42)
-        random.shuffle(all_train_ids)
-
-        return age_lookup, all_train_ids[:int(len(all_train_ids) * .9)], all_train_ids[int(len(all_train_ids) * .9):], test_ids
+        return age_lookup, all_train_ids, all_val_ids, test_ids
 
 
 age_lookup, train_ids, validation_ids, test_ids = get_meta_data(config["train_datasets"], config["test_datasets"])
@@ -378,7 +378,7 @@ with open(rf"{trial_dir}/best_test_subjects.json", "w") as f:
 
 # Invert normalization so all metrics + plot are in years (matches old Testing.py convention)
 if config["age_norm"] == "minmax_0_1":
-    max_age = 22 # 100 if "NKItrimmed" not in config["train_datasets"].split("_") else 22
+    max_age = 25 # 100 if "NKItrimmed" not in config["train_datasets"].split("_") else 22
     true_yrs  = test_true * max_age
     preds_yrs = test_preds * max_age
 elif config["age_norm"] == "standardize":

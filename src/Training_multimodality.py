@@ -20,6 +20,16 @@ from enum import Enum
 
 from pre_processing_util import pre_process_fMRI, pre_process_sMRI
 
+# Fixed seed for every run (weight init, DataLoader shuffling, dropout, any numpy/python randomness)
+import random
+SEED = 42
+random.seed(SEED)
+np.random.seed(SEED)
+torch.manual_seed(SEED)
+torch.cuda.manual_seed_all(SEED)
+torch.backends.cudnn.deterministic = True
+torch.backends.cudnn.benchmark = False
+
 try:
     torch.amp.GradScaler
     _GradScaler = lambda: torch.amp.GradScaler('cuda')
@@ -98,7 +108,10 @@ with open(rf"{trial_dir}/config.json", "w") as f:
 
 
 with open(rf"{dir_path}/saved_variables.json") as f:
-    split_dict = json.load(f)
+    split_dict_per_study = json.load(f)
+
+with open(rf"{dir_path}/saved_variables_OOD.json") as f:
+    split_dict_OOD = json.load(f)
 
 ATLAS_NAMES = {
     200:  "Schaefer2018p200n17",
@@ -304,7 +317,7 @@ def normalize_ages(age_lookup, *ids):
         test_ages  = (age_lookup.loc[test_ids].values  - mean) / std
 
     elif config["age_norm"] == "minmax_0_1":
-        max_age = 22
+        max_age = 25
 
         train_ages = age_lookup.loc[train_ids].values / max_age
         val_ages   = age_lookup.loc[val_ids].values   / max_age
@@ -331,8 +344,8 @@ def get_meta_data(train_studies, test_studies):
 
         demo_df = _load_demo_df(bids_study)
 
-        raw_train_val = split_dict[f"{study.lower()}_age_trainval_subjects"]
-        raw_test      = split_dict[f"{study.lower()}_age_test_subjects"]
+        raw_train_val = split_dict_per_study[f"{study.lower()}_age_trainval_subjects"]
+        raw_test      = split_dict_per_study[f"{study.lower()}_age_test_subjects"]
 
         train_val_ids = [f"{bids_study}_{sid}" for sid in raw_train_val]
         test_ids      = [f"{bids_study}_{sid}" for sid in raw_test]
@@ -345,31 +358,28 @@ def get_meta_data(train_studies, test_studies):
 
     else:
         all_train_ids = []
+        all_val_ids = []
         test_ids = []
         df_list = []
 
+        bids_test_study = "NKI" if test_studies == "NKItrimmed" else test_studies
+
+        # Train Studies
         for study in train_studies.split("_"):
             bids_study = "NKI" if study == "NKItrimmed" else study
-            study_subs = (split_dict.get(f"{study.lower()}_age_trainval_subjects", []) +
-                          split_dict.get(f"{study.lower()}_age_test_subjects", []))
-            all_train_ids.extend([f"{bids_study}_{sid}" for sid in study_subs])
             df_list.append(_load_demo_df(bids_study))
 
-        for study in test_studies.split("_"):
-            bids_study = "NKI" if study == "NKItrimmed" else study
-            study_subs = (split_dict.get(f"{study.lower()}_age_trainval_subjects", []) +
-                          split_dict.get(f"{study.lower()}_age_test_subjects", []))
-            test_ids.extend([f"{bids_study}_{sid}" for sid in study_subs])
-            df_list.append(_load_demo_df(bids_study))
+        all_train_ids.extend(split_dict_OOD[bids_test_study]["train"])
+        all_val_ids.extend(split_dict_OOD[bids_test_study]["val"])
+        
+        # Test Study
+        test_ids.extend(split_dict_OOD[bids_test_study]["test"])
+        df_list.append(_load_demo_df(bids_test_study))
 
         df_combined = pd.concat(df_list).drop_duplicates(subset="participant_id")
         age_lookup = df_combined.set_index("participant_id")["age"]
 
-        import random
-        random.seed(42)
-        random.shuffle(all_train_ids)
-
-        return age_lookup, all_train_ids[:int(len(all_train_ids) * .9)], all_train_ids[int(len(all_train_ids) * .9):], test_ids
+        return age_lookup, all_train_ids, all_val_ids, test_ids
         
 age_lookup, train_ids, validation_ids, test_ids = get_meta_data(config["train_datasets"], config["test_datasets"])
 
